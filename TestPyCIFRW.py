@@ -1007,6 +1007,93 @@ class GrammarTestCase(unittest.TestCase):
        h = CifFile.ReadCif("tests/star_to_cif2",grammar="2.0")
        self.assertEqual(f["test"]["_item_3"],h["test"]["_item_3"])
 
+class GrammarFallbackTestCase(unittest.TestCase):
+    """Autodetection retries must not retain blocks from an earlier grammar."""
+
+    def test_nested_loop_error_is_not_duplicate(self):
+        text = ("data_First\n_x 1\ndata_Second\n"
+                "loop_\n_a\nloop_\n_b\n1 2\n")
+        for scantype in ('standard', 'flex'):
+            with self.subTest(scantype=scantype):
+                with self.assertRaisesRegex(CifFile.StarError, 'SyntaxError'):
+                    CifFile.ReadCif(StringIO(text), scantype=scantype)
+
+    def test_legacy_multiblock_autodetected(self):
+        text = "data_First\n_x 1\ndata_Second\n_y [old]\n"
+        for read in (CifFile.ReadCif, CifFile.CifFile):
+            with self.subTest(read=read):
+                f = read(StringIO(text), grammar='auto')
+                self.assertEqual(f.grammar, '1.0')
+                self.assertEqual(f.block_input_order, ['first', 'second'])
+                self.assertEqual(f['first']['_x'], '1')
+                self.assertEqual(f['second']['_y'], '[old]')
+
+    def test_retry_preserves_prepared_blocks(self):
+        prepared = CifFile.CifFile()
+        prepared.NewBlock('existing')
+        original = prepared['existing']
+        original['_item'] = 'old'
+        prepared.NewBlock('frame', parent='existing')
+        frame = prepared['frame']
+        frame['_saved'] = 'yes'
+        text = "data_First\n_x 1\ndata_Second\n_y [old]\n"
+        result, error = StarFile.ReadStarWithError(StringIO(text),
+                                                 prepared=prepared, grammar='auto')
+        self.assertIs(result, prepared)
+        self.assertEqual(error[0], 0)
+        self.assertIs(result['existing'], original)
+        self.assertEqual(result['existing']['_item'], 'old')
+        self.assertIs(result['frame'], frame)
+        self.assertEqual(result['frame']['_saved'], 'yes')
+        self.assertEqual(result.child_table['frame'].parent, 'existing')
+        self.assertNotIn('frame', result.keys())
+        self.assertEqual(result.block_input_order, ['existing', 'frame', 'first', 'second'])
+
+    def test_nonstandard_blocks_not_merged_twice(self):
+        text = "data_First\n_x 1\ndata_Second\n_y [old]\n"
+        f = CifFile.ReadCif(StringIO(text), standard=None)
+        self.assertEqual(f.block_input_order, ['first', 'second'])
+        self.assertEqual(f['second']['_y'], '[old]')
+
+    def test_actual_duplicate_with_prepared_block_still_rejected(self):
+        prepared = CifFile.CifFile()
+        prepared.NewBlock('existing')
+        original = prepared['existing']
+        original['_item'] = 'old'
+        text = "data_Existing\n_x 1\n"
+        result, error = StarFile.ReadStarWithError(StringIO(text),
+                                                 prepared=prepared, grammar='auto')
+        self.assertIsNone(result)
+        self.assertIn('duplicated: existing', str(error[1]))
+        self.assertIs(prepared['existing'], original)
+        self.assertEqual(prepared['existing']['_item'], 'old')
+
+    def test_partial_parse_keeps_completed_blocks(self):
+        text = ("data_First\n_x 1\ndata_Second\n_y 2\ndata_Third\n"
+                "loop_\n_a\nloop_\n_b\n1 2\n")
+        f = CifFile.CifFile(StringIO(text), grammar='auto', allow_partial=True)
+        self.assertIsInstance(f.get_parsing_result()[1], CifFile.CifSyntaxError)
+        self.assertEqual(f.block_input_order, ['first', 'second'])
+        self.assertEqual(f['first']['_x'], '1')
+        self.assertEqual(f['second']['_y'], '2')
+
+    def test_actual_duplicate_still_rejected(self):
+        text = "data_First\n_x 1\ndata_FIRST\n_y 2\n"
+        for grammar in ('auto', '1.1', '1.0'):
+            with self.subTest(grammar=grammar):
+                with self.assertRaisesRegex(CifFile.StarError, 'duplicated: first'):
+                    CifFile.ReadCif(StringIO(text), grammar=grammar)
+
+    def test_modern_multiblock_autodetection_unchanged(self):
+        text = "data_First\n_x 1\ndata_Second\n_y 2\n"
+        for scantype in ('standard', 'flex'):
+            with self.subTest(scantype=scantype):
+                f = CifFile.ReadCif(StringIO(text), scantype=scantype)
+                self.assertEqual(f.grammar, '1.1')
+                self.assertEqual(f.block_input_order, ['first', 'second'])
+                self.assertEqual(f['second']['_y'], '2')
+
+
 class ParentChildTestCase(unittest.TestCase):
    def setUp(self):
        """Write out a multi-save-frame file, read in again"""

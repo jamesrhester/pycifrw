@@ -3224,8 +3224,21 @@ def ReadStarWithError(filename,prepared = None, maxlength=-1,
 
     proto_star = None
     result = []
-    for grammar_name,Y in try_list:
+    # The parser merges completed blocks into prepared as it reads.  If a
+    # grammar fails, these blocks must not be present when the next grammar
+    # starts, or valid block names will be mistaken for duplicates.  Preserve
+    # the original collection (including any blocks supplied by the caller),
+    # not copies of the individual blocks.
+    if len(try_list) > 1:
+        from copy import copy
+        original_tables = {name: copy(getattr(prepared, name)) for name in
+                           ('dictionary', 'lower_keys', 'child_table',
+                            'visible_keys', 'block_input_order')}
+    for attempt,(grammar_name,Y) in enumerate(try_list):
 
+       if attempt:
+           for name, table in original_tables.items():
+               setattr(prepared, name, copy(table))
        result = [0, None, None, None]
 
        if scantype == 'standard' or grammar_name in ['2.0','STAR2']:
